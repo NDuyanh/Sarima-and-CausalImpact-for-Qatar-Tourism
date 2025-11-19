@@ -1,0 +1,169 @@
+---
+title: "Estimation (BSTS and SARIMA)"
+author: "Duy Anh Nguyen"
+date: "2025-11-10"
+output: 
+  html_document:
+    code_folding: hide
+    toc: true
+    toc_float: true
+    theme: journal
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+library(tidyverse)
+library(caret)
+library(ggplot2)
+library(gridExtra)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(viridis)
+library(readxl)
+library(lubridate)
+library(readr)
+library(cowplot)
+library(forcats)
+library(forecast)
+library(CausalImpact)
+library(zoo)
+```
+
+## SARIMA
+
+```{r sarima and AIC comparison}
+qatar <- read_csv("Qatar_Tourism_2019_2025.csv")
+
+qatar_clean <- qatar %>%
+  drop_na(VisitorCount) %>%
+  group_by(Year, Month) %>%
+  summarise(Total_Visitors = sum(VisitorCount), .groups = "drop") %>%
+  mutate(Date = dmy(paste("01", Month, Year))) %>%
+  arrange(Date)
+
+# Set forecast start at World Cup month: November 2022
+forecast_start_date <- ymd("2022-11-01")
+forecast_start_index <- which(qatar_clean$Date == forecast_start_date)
+
+# Create time series for training (before November 2022)
+ts_train <- ts(qatar_clean$Total_Visitors[1:(forecast_start_index - 1)],
+               start = c(2019, 1), frequency = 12)
+
+# Fit seasonal ARIMA model manually to ensure seasonality is captured
+model_arima <- Arima(ts_train,
+                     order = c(1, 1, 1),
+                     seasonal = list(order = c(1, 1, 1), period = 12),
+                     include.constant = TRUE)
+
+# Forecast from Nov 2022 onward
+n_forecast <- nrow(qatar_clean) - (forecast_start_index - 1)
+forecast_vals <- forecast(model_arima, h = n_forecast)
+
+# Build full counterfactual vector (fitted pre-WC + forecast post-WC)
+counterfactual_full <- c(
+  fitted(model_arima),
+  as.numeric(forecast_vals$mean)
+)
+
+# Add to main dataset
+qatar_plot <- qatar_clean %>%
+  mutate(
+    Actual = Total_Visitors,
+    ARIMA_Counterfactual = counterfactual_full
+  )
+
+# Plot actual vs. counterfactual (SARIMA)
+ggplot(qatar_plot, aes(x = Date)) +
+  geom_line(aes(y = Actual, color = "Actual"), size = 1.2) +
+  geom_line(aes(y = ARIMA_Counterfactual, color = "Counterfactual (SARIMA)"), linetype = "dashed", size = 1.2) +
+  geom_vline(xintercept = as.numeric(ymd("2022-11-01")), color = "orange", linetype = "dashed", size = 1) +
+  geom_vline(xintercept = as.numeric(ymd("2023-01-01")), color = "black", linetype = "longdash", size = 1) +
+  annotate("text", 
+           x = ymd("2022-11-07"),  # shifted slightly to the right of the line
+           y = max(qatar_plot$Actual, na.rm = TRUE) * 0.85,  # lowered a bit
+           label = "World Cup Begins", 
+           hjust = 0, 
+           vjust = 0, 
+           size = 4, 
+           color = "orange") +
+  annotate("text", 
+           x = ymd("2023-01-01"), 
+           y = max(qatar_plot$Actual, na.rm = TRUE) * 0.95,
+           label = "Post-WC Analysis", 
+           hjust = -0.1, 
+           vjust = -1, 
+           size = 4, 
+           color = "black") +
+  scale_color_manual(
+    values = c("Actual" = "steelblue", "Counterfactual (SARIMA)" = "firebrick")
+  ) +
+  labs(
+    x = "Date", y = "Monthly Visitor Count",
+    color = "Legend"
+  ) +
+  theme_minimal(base_size = 13)
+
+auto_model <- auto.arima(ts_train, seasonal = TRUE, stepwise = FALSE, approximation = FALSE)
+summary(auto_model)
+AIC(model_arima)
+AIC(auto_model)
+```
+
+## Including Plots
+
+```{r CausalImpact (BSTS)}
+qatar <- read_csv("Qatar_Tourism_2019_2025.csv")
+
+qatar_clean <- qatar %>%
+  drop_na(VisitorCount) %>%
+  group_by(Year, Month) %>%
+  summarise(Total_Visitors = sum(VisitorCount), .groups = "drop") %>%
+  mutate(Date = dmy(paste("01", Month, Year))) %>%
+  arrange(Date)
+
+# Create zoo object
+data_zoo <- zoo(qatar_clean$Total_Visitors, order.by = qatar_clean$Date)
+
+# Define intervention window
+pre_period <- as.Date(c("2019-01-01", "2022-10-01"))
+post_period <- as.Date(c("2022-11-01", "2025-12-01"))
+
+# Run CausalImpact with seasonality and adaptive trend
+impact <- CausalImpact(
+  data = data_zoo,
+  pre.period = pre_period,
+  post.period = post_period,
+  model.args = list(
+    nseasons = 12,
+    season.duration = 1,
+    dynamic.regression = FALSE,
+    prior.level.sd = 0.01,
+    niter = 1000
+  )
+)
+
+# Plot and print summary
+plot(impact)
+summary(impact)
+summary(impact, "report")
+```
+
+```{r STL decomp}
+qatar <- read_csv("Qatar_Tourism_2019_2025.csv")
+
+qatar_clean <- qatar %>%
+  drop_na(VisitorCount) %>%
+  group_by(Year, Month) %>%
+  summarise(Total_Visitors = sum(VisitorCount), .groups = "drop") %>%
+  mutate(Date = dmy(paste("01", Month, Year))) %>%
+  arrange(Date)
+
+# Create monthly time series
+ts_train <- ts(qatar_clean$Total_Visitors,
+               start = c(2019, 1), frequency = 12)
+# STL Decomp
+stl_decomp <- stl(ts_train, s.window = "periodic")
+plot(stl_decomp)
+```
+
